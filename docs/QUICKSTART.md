@@ -11,16 +11,14 @@ The initial Aster Industries company is fictional demo data. Use it to explore t
 ## 2. Start with a company or your own statements
 
 - Choose **Choose from existing** to select an NSE Nifty 100 / Nifty 200 issuer. This loads issuer identity only; it does not preload financial statements, prices, market capitalisation or shares outstanding.
-- Choose **Load** to import your own CSV or Excel workbook.
+- Choose **Import Screener data** to import one Screener.in Data Sheet Excel workbook (.xlsx or .xls).
 - Use **Enter your data** for manual entry or to fix individual mapped values.
 
 For every real issuer, confirm the company name, NSE symbol, reporting entity (standalone or consolidated), reporting period, currency and reporting unit against the original filing.
 
 ## 3. Import and map historical statements
 
-Supported imports are CSV, XLSX and XLS. Workbook uploads are parsed with the patched SheetJS Community Edition 0.20.3 browser reader, fetched from the official SheetJS CDN and SHA-512 verified. A batch can contain at most 10 files, 20 MB per file and 40 MB total. Excel imports inspect at most 30 worksheets and 10,000 rows per worksheet.
-
-The importer recognises common annual statement layouts and Screener.in Data Sheet exports. Review the mapping table: automatically mapped labels are suggestions, not independent verification. Leave unknown values blank until you can verify them.
+Only one .xlsx or .xls workbook containing a worksheet named Data Sheet is accepted. The importer checks the Screener-specific company name, current price and market-capitalisation metadata, the reporting-date rows, and required Profit & Loss, Balance Sheet and Cash Flow fields before changing the project. CSVs, generic financial statement workbooks and multi-file batches are rejected; a rejected upload leaves the active model unchanged. The reader uses the patched SheetJS Community Edition 0.20.3 browser reader, fetched from the official SheetJS CDN and SHA-512 verified, and inspects at most 30 worksheets and 10,000 rows per worksheet. These structural checks validate the expected format, not cryptographic provenance—confirm the source and figures against Screener.in and company filings.
 
 Important conventions:
 

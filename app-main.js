@@ -2,7 +2,7 @@
 "use strict";
 const E=window.ModelEngine,$=s=>document.querySelector(s),$$=s=>Array.from(document.querySelectorAll(s));
 const KEY="modelforge.project.v2",symbols={INR:"₹",USD:"$",EUR:"€",GBP:"£",SGD:"S$"};
-const MAX_IMPORT_FILES=10,MAX_IMPORT_FILE_BYTES=20*1024*1024,MAX_TOTAL_IMPORT_BYTES=40*1024*1024,MAX_PROJECT_FILE_BYTES=10*1024*1024,MAX_IMPORT_RECORDS=250000,MAX_WORKSHEETS=30,MAX_WORKSHEET_ROWS=10000;
+const MAX_IMPORT_FILE_BYTES=20*1024*1024,MAX_PROJECT_FILE_BYTES=10*1024*1024,MAX_IMPORT_RECORDS=250000,MAX_WORKSHEETS=30,MAX_WORKSHEET_ROWS=10000;
 let project=normaliseProject(loadSaved()||E.defaultProject()),forecast=[],ratios=[],valuation,modelStatus,noticeTimer,universeSize=100;
 let companyLookupTimer=null,companyLookupSequence=0,companyProfileIndex=[],companyProfileIndexPromise=null;
 const wikidataSearchCache=new Map(),wikidataProfileCache=new Map(),wikidataNameCache=new Map();
@@ -695,7 +695,6 @@ function selectUniverseCompany(symbol){
  $("#companyUniverseNotice")?.scrollIntoView({behavior:"smooth",block:"center"});toast(company.name+" selected. Upload its verified financials to populate the model.");
 }
 
-function parseCsv(txt){return E.parseCsv(txt)}
 function renderMapping(){
  const labels=Array.from(new Set((project.rawRecords||[]).map(r=>r.label)));
  if(!labels.length){$("#mappingTable").innerHTML='<tbody><tr><td>No source labels imported yet. Load sample statements or upload CSV / Excel files.</td></tr></tbody>';return}
@@ -759,17 +758,6 @@ function showImportError(error){
  setImportStatus("Import failed: "+message,true);
  toast("Import failed — see the detailed message in the import panel.");
 }
-function recordsFromWorksheet(sheet,sheetName,fileName,XLSXLib){
- const matrix=XLSXLib.utils.sheet_to_json(sheet,{header:1,defval:null,raw:true,blankrows:false});if(!matrix.length)return [];
- const maxOffset=Math.min(30,Math.max(0,matrix.length-1));let best=[],bestScore=-1;
- for(let offset=0;offset<=maxOffset;offset++){
-  const rows=XLSXLib.utils.sheet_to_json(sheet,{range:offset,defval:null,raw:true,blankrows:false});if(!rows.length)continue;
-  const candidate=E.recordsFromRows(rows,sheetName,fileName);if(!candidate.length)continue;
-  const labels=new Set(candidate.map(x=>E.normaliseLabel(x.label))),periods=new Set(candidate.map(x=>String(x.period))),mapped=candidate.filter(x=>x.mapped||E.mapLabel(x.label)).length;
-  const score=candidate.length+labels.size*2+periods.size*2+mapped*2;if(score>bestScore){best=candidate;bestScore=score;}
- }
- return best.length?best:null;
-}
 async function fileArrayBuffer(file){
  if(typeof file.arrayBuffer==="function")return file.arrayBuffer();
  return new Promise((resolve,reject)=>{
@@ -779,138 +767,104 @@ async function fileArrayBuffer(file){
   reader.readAsArrayBuffer(file);
  });
 }
-function detectCompanyNameFromMatrix(matrix){
- if(!Array.isArray(matrix))return "";
- const labels=new Set(["companyname","company","issuer","issuername","entityname","nameofcompany"]);
- for(const row of matrix.slice(0,40)){
-  const label=E.normaliseLabel(row?.[0]??"");
-  if(labels.has(label)){
-   const candidate=String(row?.[1]??"").trim();
-   if(candidate)return candidate.slice(0,120);
-  }
-  const title=String(row?.[0]??"").trim();
-  const match=title.match(/^(.+?)\s*[·|–—]\s*(?:historical financials?|financial statements?|annual financials?|annual statements?)/i);
-  if(match?.[1])return match[1].trim().slice(0,120);
- }
- return "";
-}
-function detectCompanyNameFromObjects(rows){
- if(!Array.isArray(rows)||!rows.length)return "";
- for(const row of rows.slice(0,10)){
-  if(!row||typeof row!=="object")continue;
-  for(const [key,value] of Object.entries(row)){
-   if(["companyname","company","issuer","issuername","entityname","nameofcompany"].includes(E.normaliseLabel(key))){
-    const candidate=String(value??"").trim();
-    if(candidate)return candidate.slice(0,120);
-   }
-  }
- }
- return "";
-}
-function companyNameFromFileName(file){
- return String(file?.name||"").replace(/\.(csv|xlsx|xls)$/i,"").replace(/[._]+/g," ").replace(/\s+/g," ").trim().slice(0,120);
+function validateScreenerDataSheet(matrix,fileName,sheetName){
+ const invalid=()=>{throw new Error("This file does not match the expected Screener.in Data Sheet format. Download the original Data Sheet Excel export from Screener.in and try again.");};
+ if(E.normaliseLabel(sheetName)!=="datasheet")invalid();
+ if(!Array.isArray(matrix)||!matrix.length)invalid();
+ const labelOf=row=>E.normaliseLabel(row?.[0]??"");
+ const section=names=>matrix.findIndex(row=>names.includes(labelOf(row)));
+ const pStart=section(["profitloss"]),bStart=section(["balancesheet"]),cStart=section(["cashflow"]);
+ if(pStart<0||bStart<=pStart||cStart<=bStart)invalid();
+ const qStart=section(["quarters"]);
+ const nextAfter=(start,candidates)=>candidates.filter(index=>index>start).sort((a,b)=>a-b)[0]??matrix.length;
+ const pEnd=nextAfter(pStart,[qStart,bStart,cStart]),bEnd=nextAfter(bStart,[cStart]),cEnd=matrix.length;
+ const findRow=(start,end,names)=>matrix.slice(start+1,end).find(row=>names.includes(labelOf(row)))||null;
+ const hasNumeric=row=>Boolean(row&&row.slice(1).some(value=>E.parseNumber(value)!==null));
+ const hasValidPeriod=row=>Boolean(row&&row.slice(1).some(value=>{
+  const numeric=E.parseNumber(value);
+  return (numeric!==null&&numeric>20000&&numeric<80000)||/(?:19|20)\d{2}/.test(String(value??""));
+ }));
+ const companyRow=matrix.find(row=>labelOf(row)==="companyname");
+ const priceRow=matrix.find(row=>labelOf(row)==="currentprice");
+ const marketCapRow=matrix.find(row=>labelOf(row)==="marketcapitalization");
+ const companyName=String(companyRow?.[1]??"").trim();
+ const currentPrice=E.parseNumber(priceRow?.[1]);
+ const marketCap=E.parseNumber(marketCapRow?.[1]);
+ if(!companyName||!(currentPrice>0)||!(marketCap>0))invalid();
+ const pDates=findRow(pStart,pEnd,["reportdate"]);
+ const bDates=findRow(bStart,bEnd,["reportdate"]);
+ const cDates=findRow(cStart,cEnd,["reportdate"]);
+ if(!hasValidPeriod(pDates)||!hasValidPeriod(bDates)||!hasValidPeriod(cDates))invalid();
+ const sales=findRow(pStart,pEnd,["sales","revenue"]);
+ const shares=findRow(bStart,bEnd,["noofequityshares"]);
+ const cfo=findRow(cStart,cEnd,["cashfromoperatingactivity"]);
+ const cfi=findRow(cStart,cEnd,["cashfrominvestingactivity"]);
+ const cff=findRow(cStart,cEnd,["cashfromfinancingactivity"]);
+ if(!hasNumeric(sales)||!hasNumeric(shares)||!hasNumeric(cfo)||!hasNumeric(cfi)||!hasNumeric(cff))invalid();
+ const parsed=E.parseScreenerDataSheet(matrix);
+ if(!parsed?.records?.length)invalid();
+ const mapped=new Set(parsed.records.map(record=>record.mapped).filter(Boolean));
+ if(["IS.revenue","BS.equity","CF.cfo","CF.cfi","CF.cff"].some(key=>!mapped.has(key)))invalid();
+ parsed.companyName=companyName;
+ parsed.currentPrice=currentPrice;
+ parsed.marketCapCrores=marketCap;
+ return parsed;
 }
 async function importStatements(files){
  window.ModelForgeLastImportNotes=[];
  if(!files.length)return;
- try{await ensureCompanyProfileIndex();renderCompanySuggestions();}catch(error){setImportStatus("Company profile index could not be loaded. Financial statements can still be imported; industry may need manual entry.",true);}
- let uploadedCompanyName="";
- if(files.length>MAX_IMPORT_FILES)throw new Error("Upload no more than "+MAX_IMPORT_FILES+" files at once.");
- const totalBytes=files.reduce((sum,file)=>sum+(Number(file.size)||0),0);
- if(files.some(file=>(Number(file.size)||0)>MAX_IMPORT_FILE_BYTES))throw new Error("Each CSV or Excel file must be 20 MB or smaller.");
- if(totalBytes>MAX_TOTAL_IMPORT_BYTES)throw new Error("The combined upload size must be 40 MB or smaller.");
- setImportStatus("Reading "+files.length+" file(s) and detecting the statement layout…");
- let records=[],screenerImport=null,filesLoaded=0;
- for(const file of files){
-  const ext=file.name.split(".").pop().toLowerCase();
-  if(ext==="csv"){
-   const parsedRows=parseCsv(await file.text());
-   uploadedCompanyName=uploadedCompanyName||detectCompanyNameFromObjects(parsedRows);
-   records=records.concat(E.recordsFromRows(parsedRows,"",file.name));
-   filesLoaded++;
-  }else if(["xlsx","xls"].includes(ext)){
-   const XLSXLib=window.ModelForgeXLSXReader;
-   if(!XLSXLib?.utils?.sheet_to_json)throw new Error("The patched Excel reader did not load. Refresh the page or use CSV import; do not retry this workbook with the legacy export library.");
-   const bytes=await fileArrayBuffer(file);
-   let workbook;
-   try{
-    workbook=XLSXLib.read(new Uint8Array(bytes),{type:"array",cellDates:true,sheetRows:MAX_WORKSHEET_ROWS});
-   }catch(firstError){
-    try{workbook=XLSXLib.read(bytes,{cellDates:true,sheetRows:MAX_WORKSHEET_ROWS});}
-    catch(secondError){throw new Error("Could not open "+file.name+": "+(secondError?.message||firstError?.message||"invalid Excel workbook"));}
-   }
-   if(!workbook?.SheetNames?.length)throw new Error(file.name+" contains no readable worksheets.");
-    if(workbook.SheetNames.length>MAX_WORKSHEETS)throw new Error(file.name+" contains more than "+MAX_WORKSHEETS+" worksheets. Remove unused sheets and retry.");
-   const orderedSheets=[...workbook.SheetNames].sort((a,b)=>{
-    const aa=E.normaliseLabel(a)==="datasheet"?0:1,bb=E.normaliseLabel(b)==="datasheet"?0:1;return aa-bb;
-   });
-   let detectedScreener=false;
-   for(const name of orderedSheets){
-    const matrix=XLSXLib.utils.sheet_to_json(workbook.Sheets[name],{header:1,defval:null,raw:true,blankrows:true});
-    uploadedCompanyName=uploadedCompanyName||detectCompanyNameFromMatrix(matrix);
-    const parsed=E.parseScreenerDataSheet(matrix);
-    if(parsed?.records?.length){screenerImport=parsed;records=records.concat(parsed.records);detectedScreener=true;break;}
-   }
-   if(!detectedScreener){
-    const emptySheets=[];workbook.SheetNames.forEach(name=>{const extracted=recordsFromWorksheet(workbook.Sheets[name],name,file.name,XLSXLib);if(extracted?.length)records=records.concat(extracted);else emptySheets.push(name);});
-    window.ModelForgeLastImportNotes=emptySheets.length?["No financial table was detected on worksheets: "+emptySheets.join(", ")+". Check headings, period columns and hidden sheets."]:[];
-   }
-   filesLoaded++;
-  }else throw new Error("Unsupported file type: "+file.name+". Upload a .csv, .xlsx or .xls file.");
-  if(records.length>MAX_IMPORT_RECORDS)throw new Error("The selected files contain more than "+MAX_IMPORT_RECORDS+" financial records. Split the statements into smaller imports.");
+ if(files.length!==1)throw new Error("Upload exactly one Screener.in Data Sheet workbook at a time.");
+ const file=files[0],ext=String(file.name||"").split(".").pop().toLowerCase();
+ if(!["xlsx","xls"].includes(ext))throw new Error("Unsupported file. Only Screener.in Data Sheet Excel exports (.xlsx or .xls) are accepted. CSV files and generic financial statements are not supported.");
+ if((Number(file.size)||0)>MAX_IMPORT_FILE_BYTES)throw new Error("The Screener.in Excel file must be 20 MB or smaller.");
+ setImportStatus("Reading the workbook and validating its Screener.in Data Sheet structure…");
+ const XLSXLib=window.ModelForgeXLSXReader;
+ if(!XLSXLib?.utils?.sheet_to_json)throw new Error("The patched Excel reader did not load. Refresh the page and try again.");
+ const bytes=await fileArrayBuffer(file);
+ let workbook;
+ try{
+  workbook=XLSXLib.read(new Uint8Array(bytes),{type:"array",cellDates:true,sheetRows:MAX_WORKSHEET_ROWS});
+ }catch(firstError){
+  try{workbook=XLSXLib.read(bytes,{cellDates:true,sheetRows:MAX_WORKSHEET_ROWS});}
+  catch(secondError){throw new Error("Could not open "+file.name+": "+(secondError?.message||firstError?.message||"invalid Excel workbook"));}
  }
- if(!records.length)throw new Error("No financial values were found in "+files.map(f=>f.name).join(", ")+". For Screener.in exports, keep the Data Sheet content intact. Other workbooks need Period/Year and line-item headers, or Period, Statement, Item and Value columns.");
- const detectedCompanyName=String(screenerImport?.companyName||uploadedCompanyName||companyNameFromFileName(files[0])).trim()||"Imported financial data";
+ if(!workbook?.SheetNames?.length)throw new Error(file.name+" contains no readable worksheets.");
+ if(workbook.SheetNames.length>MAX_WORKSHEETS)throw new Error(file.name+" contains more than "+MAX_WORKSHEETS+" worksheets. Remove unused sheets and retry.");
+ const sheetName=workbook.SheetNames.find(name=>E.normaliseLabel(name)==="datasheet");
+ if(!sheetName)throw new Error("Unsupported file. A Screener.in export must contain a worksheet named “Data Sheet”.");
+ const matrix=XLSXLib.utils.sheet_to_json(workbook.Sheets[sheetName],{header:1,defval:null,raw:true,blankrows:true});
+ const screenerImport=validateScreenerDataSheet(matrix,file.name,sheetName);
+ const records=screenerImport.records;
+ if(records.length>MAX_IMPORT_RECORDS)throw new Error("The Screener.in workbook contains more than "+MAX_IMPORT_RECORDS+" financial records.");
+ try{await ensureCompanyProfileIndex();renderCompanySuggestions();}
+ catch(error){setImportStatus("Company profile index could not be loaded. Financial data can still be imported; industry may need manual entry.",true);}
+ const detectedCompanyName=String(screenerImport.companyName||"").trim();
  const matchedCompany=await resolveImportedCompanyMetadata(detectedCompanyName);
  const matchedIndustry=matchedCompany?.industry||"";
  const matchedName=matchedCompany?.name||detectedCompanyName;
- if(screenerImport){
-  const fresh=E.defaultProject();
-  fresh.profile={...fresh.profile,name:matchedName,analyst:"Financial Analyst",industry:matchedIndustry,valuationDate:screenerImport.latestDate||fresh.profile.valuationDate,currency:screenerImport.currency||"INR",unit:screenerImport.unit||"crores",frequency:"Annual",sharesOutstanding:screenerImport.sharesOutstandingCrores??null,symbol:matchedCompany?.symbol||"",exchange:matchedCompany?.exchange||""};
-  fresh.history=E.historyFromRecords(records,{});
-  fresh.rawRecords=records;
-  fresh.mapping={};
-  records.forEach(record=>{if(record.mapped)fresh.mapping[record.label]=record.mapped;});
-  fresh.peers=[];
-  fresh.dcf={...fresh.dcf,riskFreeRate:null,equityRiskPremium:null,beta:null,costOfDebt:null,equityMarketValue:Number.isFinite(screenerImport.marketCapCrores)?screenerImport.marketCapCrores:null,debtMarketValue:null,sharesOutstanding:fresh.profile.sharesOutstanding,perpetualGrowth:null,exitMultiple:null};
-  fresh.importMeta={source:screenerImport.source,sourceFiles:files.map(file=>file.name),importedAt:new Date().toISOString(),currentPrice:screenerImport.currentPrice,marketCapCrores:screenerImport.marketCapCrores,latestPeriod:screenerImport.latestPeriod,sourceNotes:[...(screenerImport.sourceNotes||[]),...(matchedCompany?["Company industry and listing metadata auto-matched from "+matchedCompany.source+": "+matchedCompany.industry+". Verify against the company's latest disclosures."]:["No exact company match was found in the bundled listed-company directory or Wikidata. Industry remains blank rather than being guessed."])]};
-  project=normaliseProject(fresh);
-  seedAssumptionsFromImportedHistory(project,screenerImport);
-  const importedDebt=(project.history.BS.shortDebt.at(-1)||0)+(project.history.BS.longDebt.at(-1)||0),importedInterest=project.history.IS.interestExpense.at(-1);
-  if(importedDebt>0&&importedInterest!==null){
-   project.dcf.costOfDebt=project.assumptions.interestRate;
-   project.importMeta.sourceNotes.push("Pre-tax cost of debt is seeded as a historical interest-expense / average-debt proxy; replace it with a sourced current borrowing cost where available.");
-  }
-  project.importMeta.sourceNotes.push("Risk-free rate, equity risk premium, beta, market value of debt and terminal value assumption remain blank until sourced.");
-  renderAssumptions();renderWACC();renderTerminal();
- }else{
-  const fresh=E.defaultProject(),previousProfile=project.profile,selectedSecurity=project.security;
-  const selectedMatches=Boolean(selectedSecurity&&companyLookupKey(selectedSecurity.name)===companyLookupKey(detectedCompanyName));
-  const selectedForImport=selectedMatches?selectedSecurity:null;
-  const samePreviousCompany=companyLookupKey(previousProfile?.name)===companyLookupKey(detectedCompanyName);
-  fresh.profile={...fresh.profile,name:selectedForImport?.name||matchedName,analyst:previousProfile.analyst||"Financial Analyst",industry:selectedForImport?.sector||matchedIndustry||(samePreviousCompany?previousProfile.industry||"":""),valuationDate:previousProfile.valuationDate||fresh.profile.valuationDate,currency:previousProfile.currency||"INR",unit:previousProfile.unit||"millions",frequency:previousProfile.frequency||"Annual",sharesOutstanding:null,symbol:selectedForImport?.symbol||matchedCompany?.symbol||"",exchange:selectedForImport?.exchange||matchedCompany?.exchange||""};
-  fresh.dcf={...fresh.dcf,riskFreeRate:null,equityRiskPremium:null,beta:null,costOfDebt:null,equityMarketValue:null,debtMarketValue:null,sharesOutstanding:null,perpetualGrowth:null,exitMultiple:null};
-  fresh.assumptions.annualDebtRepayment=0;fresh.assumptions.dividendPayout=0;
-  if(selectedForImport)fresh.security=selectedForImport;
-  fresh.rawRecords=records;
-  fresh.mapping={};
-  Array.from(new Set(records.map(r=>r.label))).forEach(label=>{fresh.mapping[label]=E.mapLabel(label)||"ignore";});
-  fresh.history=E.historyFromRecords(records,fresh.mapping);
-  fresh.importMeta={source:"User-provided CSV / Excel",sourceFiles:files.map(file=>file.name),importedAt:new Date().toISOString(),sourceNotes:["Source figures were supplied by the user. Verify every mapped value against the original filing; the app does not independently fetch or verify financial statements.",...(matchedCompany?["Company profile auto-matched from "+matchedCompany.source+": "+(matchedCompany.industry||"industry not listed")+". Check that the uploaded financial statements belong to "+fresh.profile.name+"."]:["No company-profile match was found. The uploaded financial statements are retained, but industry remains blank until entered or verified."] ),...(window.ModelForgeLastImportNotes||[]),...(selectedSecurity&&!selectedMatches?["The selected directory company did not match the company name detected in the uploaded file. The upload's own company profile was used; verify issuer identity."]:[])]};
-  project=normaliseProject(fresh);
-  seedAssumptionsFromImportedHistory(project,project.importMeta);
-  const debt=(project.history.BS.shortDebt.at(-1)||0)+(project.history.BS.longDebt.at(-1)||0),interest=project.history.IS.interestExpense.at(-1);
-  if(debt>0&&interest!==null)project.dcf.costOfDebt=project.assumptions.interestRate;
-  project.importMeta.sourceNotes.push("Forecast drivers that could not be derived from the uploaded history are listed explicitly in the source trace and remain template starting assumptions until replaced.");
-  project.importMeta.sourceNotes.push("Valuation inputs not present in the upload remain blank; add sourced beta, risk-free rate, equity risk premium, market value of debt and share count before calculating DCF.");
-  if(selectedSecurity&&project.importMeta.sourceNotes.length<100)project.importMeta.sourceNotes.push("Uploaded figures have not been independently authenticated as belonging to the selected NSE issuer.");
-  renderAssumptions();renderWACC();renderTerminal();
+ const fresh=E.defaultProject();
+ fresh.profile={...fresh.profile,name:matchedName,analyst:"Financial Analyst",industry:matchedIndustry,valuationDate:screenerImport.latestDate||fresh.profile.valuationDate,currency:screenerImport.currency||"INR",unit:screenerImport.unit||"crores",frequency:"Annual",sharesOutstanding:screenerImport.sharesOutstandingCrores??null,symbol:matchedCompany?.symbol||"",exchange:matchedCompany?.exchange||""};
+ fresh.history=E.historyFromRecords(records,{});
+ fresh.rawRecords=records;
+ fresh.mapping={};
+ records.forEach(record=>{if(record.mapped)fresh.mapping[record.label]=record.mapped;});
+ fresh.peers=[];
+ fresh.dcf={...fresh.dcf,riskFreeRate:null,equityRiskPremium:null,beta:null,costOfDebt:null,equityMarketValue:Number.isFinite(screenerImport.marketCapCrores)?screenerImport.marketCapCrores:null,debtMarketValue:null,sharesOutstanding:fresh.profile.sharesOutstanding,perpetualGrowth:null,exitMultiple:null};
+ fresh.importMeta={source:screenerImport.source,sourceFiles:[file.name],importedAt:new Date().toISOString(),currentPrice:screenerImport.currentPrice,marketCapCrores:screenerImport.marketCapCrores,latestPeriod:screenerImport.latestPeriod,sourceNotes:[...(screenerImport.sourceNotes||[]),...(matchedCompany?["Company industry and listing metadata auto-matched from "+matchedCompany.source+": "+matchedCompany.industry+". Verify against the company's latest disclosures."]:["No exact company match was found in the bundled listed-company directory or Wikidata. Industry remains blank rather than being guessed."])]};
+ project=normaliseProject(fresh);
+ seedAssumptionsFromImportedHistory(project,screenerImport);
+ const importedDebt=(project.history.BS.shortDebt.at(-1)||0)+(project.history.BS.longDebt.at(-1)||0),importedInterest=project.history.IS.interestExpense.at(-1);
+ if(importedDebt>0&&importedInterest!==null){
+  project.dcf.costOfDebt=project.assumptions.interestRate;
+  project.importMeta.sourceNotes.push("Pre-tax cost of debt is seeded as a historical interest-expense / average-debt proxy; replace it with a sourced current borrowing cost where available.");
  }
+ project.importMeta.sourceNotes.push("Risk-free rate, equity risk premium, beta, market value of debt and terminal value assumption remain blank until sourced.");
+ renderAssumptions();renderWACC();renderTerminal();
  syncProfile();renderMapping();renderManualEntry();rebuild();persist();
- const unmapped=Array.from(new Set(records.map(r=>r.label))).filter(label=>!project.mapping[label]||project.mapping[label]==="ignore");
+ const unmapped=Array.from(new Set(records.map(record=>record.label))).filter(label=>!project.mapping[label]||project.mapping[label]==="ignore");
  const periodCount=project.history.periods.length,company=project.profile.name||"uploaded company";
- const note=screenerImport?(screenerImport.sourceNotes||[]).join(" "):"";
- setImportStatus("Imported "+records.length+" financial values from "+filesLoaded+" file(s). "+(unmapped.length?unmapped.length+" source label(s) need mapping.":"Recognised fields mapped automatically.")+(note?" "+note:""));
+ const note=(screenerImport.sourceNotes||[]).join(" ");
+ setImportStatus("Imported "+records.length+" financial values from the Screener.in Data Sheet. "+(unmapped.length?unmapped.length+" source label(s) need mapping.":"Recognised fields mapped automatically.")+(note?" "+note:""));
  showPage("overview");
  toast(company+" loaded: "+periodCount+" historical periods. Dashboard, history, forecast and valuation have been refreshed.");
 }
@@ -1082,8 +1036,6 @@ function bindEvents(){
  ["dragenter","dragover"].forEach(type=>dropZone.addEventListener(type,e=>{e.preventDefault();e.stopPropagation();dropZone.classList.add("dragging")}));
  ["dragleave","dragend"].forEach(type=>dropZone.addEventListener(type,e=>{e.preventDefault();dropZone.classList.remove("dragging")}));
  dropZone.addEventListener("drop",async e=>{e.preventDefault();e.stopPropagation();dropZone.classList.remove("dragging");try{await importStatements(Array.from(e.dataTransfer?.files||[]))}catch(err){showImportError(err)}});
- $("#downloadExcelTemplate").addEventListener("click",()=>{try{if(!window.ModelWorkbook?.downloadDataTemplate)throw new Error("Excel template generator is not loaded.");window.ModelWorkbook.downloadDataTemplate();toast("Blank Excel template downloaded.")}catch(err){toast("Template download failed: "+err.message)}});
- $("#downloadSampleCsv").addEventListener("click",()=>{const headers=["period","Revenue","Cost of goods sold","Gross profit","Employee expenses","Other operating expenses","EBITDA","Depreciation","EBIT","Interest expense","Profit before tax","Tax","Net income","Cash","Accounts receivable","Inventory","Other current assets","PP&E","Total assets","Accounts payable","Short-term debt","Long-term debt","Other liabilities","Shareholders equity","Total liabilities and equity","Cash flow from operations","Capital expenditure","Cash flow from investing","Cash flow from financing","Free cash flow"];const keys=["revenue","cogs","grossProfit","employeeExpenses","otherOpex","ebitda","da","ebit","interestExpense","pbt","tax","netIncome","cash","ar","inventory","otherCurrentAssets","ppe","totalAssets","ap","shortDebt","longDebt","otherLiabilities","equity","totalLiabEquity","cfo","capex","cfi","cff","fcf"];const rows=[headers];project.history.periods.forEach((period,i)=>rows.push([period,...keys.map(k=>{for(const g of ["IS","BS","CF"])if(project.history[g][k])return project.history[g][k][i]??"";return ""})]));downloadBlob("ModelForge_Sample_Historical_Statements.csv",new Blob([csvText(rows)],{type:"text/csv"}))});
  $("#saveProject").addEventListener("click",saveProjectFile);
  $("#loadProjectFile").addEventListener("change",e=>{if(e.target.files[0])loadProjectFile(e.target.files[0])});
  $("#csvExport").addEventListener("click",exportCsvPack);

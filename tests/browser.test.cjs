@@ -416,111 +416,115 @@ test("Screener upload auto-fills the company industry from the full listed-compa
   }
 });
 
-test("Load opens the file picker and imports multi-sheet Excel after title rows", async () => {
+test("generic multi-sheet financial workbooks are rejected without changing the active project", async () => {
   const { page, pageErrors } = await openPage();
   try {
+    const before = await page.evaluate(() => JSON.stringify(window.ModelForge.getProject()));
     const wb = XLSX.utils.book_new();
-    const add = (name, headers, rows) => {
-      const sheet = XLSX.utils.aoa_to_sheet([["ACME INDUSTRIES · HISTORICAL FINANCIALS"], headers, ...rows]);
-      XLSX.utils.book_append_sheet(wb, sheet, name);
-    };
-    add("Income Statement",
-      ["Period","Revenue","Cost of goods sold","Gross profit","Employee expenses","Other operating expenses","EBITDA","D&A","EBIT","Interest expense","Profit before tax","Tax expense","Net income"],
-      [["FY 2024",1000,-520,480,-140,-110,230,-20,210,-10,200,-50,150],["FY 2025",1100,-570,530,-150,-120,260,-22,238,-12,226,-56,170]]);
-    add("Balance Sheet",
-      ["Period","Cash and cash equivalents","Accounts receivable","Inventory","Other current assets","PP&E","Total assets","Accounts payable","Short-term debt","Long-term debt","Other operating liabilities","Shareholders' equity","Total liabilities and equity"],
-      [["FY 2024",100,120,80,20,500,820,90,40,200,90,400,820],["FY 2025",120,130,85,25,540,900,95,45,180,95,485,900]]);
-    add("Cash Flow",
-      ["Period","Cash flow from operations","Capital expenditure","Cash flow from investing","Cash flow from financing","Free cash flow"],
-      [["FY 2024",180,-60,-60,-30,120],["FY 2025",200,-65,-65,-25,135]]);
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+      ["ACME INDUSTRIES · HISTORICAL FINANCIALS"],
+      ["Period","Revenue","Cost of goods sold"],
+      ["FY 2024",1000,-520],
+      ["FY 2025",1100,-570],
+    ]), "Income Statement");
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+      ["Period","Cash","Total assets"],
+      ["FY 2024",100,820],
+      ["FY 2025",120,900],
+    ]), "Balance Sheet");
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+      ["Period","Cash flow from operations"],
+      ["FY 2024",180],
+      ["FY 2025",200],
+    ]), "Cash Flow");
     const buffer = XLSX.write(wb, { type: "buffer", bookType: "xlsx" });
-    const chooserPromise = page.waitForEvent("filechooser");
-    await page.locator("#loadCompanyData").click();
-    const chooser = await chooserPromise;
-    await chooser.setFiles({ name: "ACME_Annual_Statements.xlsx", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", buffer });
-    await page.waitForFunction(() => window.ModelForge.getProject().history.IS.revenue[1] === 1100);
-    const project = await page.evaluate(() => ({
-      periods: window.ModelForge.getProject().history.periods,
-      revenue: window.ModelForge.getProject().history.IS.revenue,
-      cash: window.ModelForge.getProject().history.BS.cash,
-      capex: window.ModelForge.getProject().history.CF.capex,
-      fcf: window.ModelForge.getProject().history.CF.fcf,
-      profile: window.ModelForge.getProject().profile,
-      assumptions: window.ModelForge.getProject().assumptions,
-      dcf: window.ModelForge.getProject().dcf,
-      sourceNotes: window.ModelForge.getProject().importMeta.sourceNotes,
-      valuationValid: window.ModelForge.getValuation().valid,
-      readiness: window.ModelForge.getProject().history.BS.totalAssets[1] - window.ModelForge.getProject().history.BS.totalLiabEquity[1]
-    }));
-    assert.deepEqual(project.periods, ["2024","2025"]);
-    assert.deepEqual(project.revenue, [1000,1100]);
-    assert.deepEqual(project.cash, [100,120]);
-    assert.deepEqual(project.capex, [-60,-65]);
-    assert.deepEqual(project.fcf, [120,135]);
-    assert.equal(project.readiness, 0);
-    assert.equal(project.profile.sharesOutstanding, null, "An uploaded workbook without a share count must not use a demo share count.");
-    assert.equal(await page.locator("#companyName").inputValue(), "ACME INDUSTRIES", "The issuer name should be read from the workbook title row.");
-    assert.equal(await page.locator("#shares").inputValue(), "", "The company details panel must not show the Aster demo share count after importing another company.");
-    assert.equal(project.assumptions.daysPerYear, 365);
-    assert.ok(Math.abs(project.assumptions.revenueGrowth - 0.1) < 1e-10, "Revenue growth should be seeded from the two uploaded years.");
-    assert.ok(Math.abs(project.assumptions.grossMargin - 530/1100) < 1e-10, "Gross margin should use the reported historical gross profit.");
-    assert.ok(Math.abs(project.assumptions.capexPct - 65/1100) < 1e-10, "Capex should be seeded only from the distinct capex line.");
-    assert.equal(project.assumptions.annualDebtRepayment, 0, "Debt repayment should not be assumed from a generic default.");
-    assert.equal(project.assumptions.dividendPayout, 0, "Dividends should not be assumed from a generic default.");
-    assert.match(project.sourceNotes.join(" "), /Annual debt repayment and dividend payout are set to zero pending a sourced debt maturity schedule and dividend policy/);
-    for (const key of ["riskFreeRate","equityRiskPremium","beta","equityMarketValue","debtMarketValue","sharesOutstanding","perpetualGrowth","exitMultiple"]) {
-      assert.equal(project.dcf[key], null, "Unsourced DCF input must remain blank: " + key);
-    }
-    assert.equal(project.valuationValid, false, "Imported historical data alone must not create an unsourced DCF.");
-    await page.locator('#nav [data-page="data"]').click();
-    await page.locator("#shares").fill("100");
-    await page.locator("#shares").dispatchEvent("change");
-    await page.locator('#nav [data-page="dcf"]').click();
-    const waccInputs = [
-      ["riskFreeRate","7"],["equityRiskPremium","6"],["beta","1"],["costOfDebt","8"],
-      ["equityMarketValue","1000"],["debtMarketValue","200"]
-    ];
-    for (const [key,value] of waccInputs) {
-      const input=page.locator('[data-dcf="'+key+'"]');
-      await input.fill(value);
-      await input.dispatchEvent("change");
-    }
-    await page.locator("#terminalValueInput").fill("4");
-    await page.locator("#terminalValueInput").dispatchEvent("change");
-    await page.locator('#nav [data-page="dcf"]').click();
-    const completed = await page.evaluate(() => ({
-      valid: window.ModelForge.getValuation().valid,
-      enterpriseValue: window.ModelForge.getValuation().enterpriseValue,
-      perShare: window.ModelForge.getValuation().perShare,
-      forecastYears: window.ModelForge.getForecast().length,
-      checks: window.ModelForge.getForecast().map(x=>x.check)
-    }));
-    assert.equal(completed.valid, true, "A complete source-backed sample with analyst-entered DCF assumptions should calculate.");
-    assert.ok(Number.isFinite(completed.enterpriseValue) && completed.enterpriseValue > 0);
-    assert.ok(Number.isFinite(completed.perShare) && completed.perShare > 0);
-    assert.equal(completed.forecastYears, 5);
-    assert.ok(completed.checks.every(value => Math.abs(value) < 0.01), "The linked forecast balance sheets must balance.");
-    assert.notEqual((await page.locator("#dcfEV").innerText()).trim(), "—");
+    await page.locator("#fileInput").setInputFiles({
+      name: "ACME_Annual_Statements.xlsx",
+      mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      buffer,
+    });
+    await page.waitForFunction(() => document.querySelector("#importStatus").textContent.includes("Import failed"));
+    assert.match(await page.locator("#importStatus").innerText(), /Screener\.in|Data Sheet/i);
+    const after = await page.evaluate(() => JSON.stringify(window.ModelForge.getProject()));
+    assert.equal(after, before, "Rejected uploads must not replace or partially modify the active project.");
     assert.deepEqual(pageErrors, []);
   } finally {
     await page.close();
   }
 });
 
-test("CSV import preserves quoted multiline fields and does not split a single record", async () => {
+test("a workbook that imitates statement sections but lacks Screener metadata is rejected", async () => {
   const { page, pageErrors } = await openPage();
   try {
-    const csv = 'Period,Item,Value\r\n2024,"Revenue, audited\r\ncontinuation",100\r\n';
+    const before = await page.evaluate(() => JSON.stringify(window.ModelForge.getProject()));
+    const rows = [
+      ["COMPANY NAME","Fake Industries Limited"],
+      ["PROFIT & LOSS"],
+      ["Report Date",45292],
+      ["Sales",1000],
+      ["BALANCE SHEET"],
+      ["Report Date",45292],
+      ["Equity Share Capital",100],
+      ["Reserves",500],
+      ["No. of Equity Shares",1000000],
+      ["CASH FLOW:"],
+      ["Report Date",45292],
+      ["Cash from Operating Activity",100],
+      ["Cash from Investing Activity",-40],
+      ["Cash from Financing Activity",-20],
+    ];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), "Data Sheet");
+    const buffer = XLSX.write(wb, { type: "buffer", bookType: "xlsx" });
+    await page.locator("#fileInput").setInputFiles({
+      name: "Screener_export.xlsx",
+      mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      buffer,
+    });
+    await page.waitForFunction(() => document.querySelector("#importStatus").textContent.includes("Import failed"));
+    assert.match(await page.locator("#importStatus").innerText(), /expected Screener\.in Data Sheet format/i);
+    const after = await page.evaluate(() => JSON.stringify(window.ModelForge.getProject()));
+    assert.equal(after, before, "A Screener-like filename or partial structure must not be imported.");
+    assert.deepEqual(pageErrors, []);
+  } finally {
+    await page.close();
+  }
+});
+
+test("CSV financial statements are rejected because only Screener.in Excel exports are supported", async () => {
+  const { page, pageErrors } = await openPage();
+  try {
+    const before = await page.evaluate(() => JSON.stringify(window.ModelForge.getProject()));
     await page.locator("#fileInput").setInputFiles({
       name: "quoted-statements.csv",
       mimeType: "text/csv",
-      buffer: Buffer.from(csv, "utf8"),
+      buffer: Buffer.from("Period,Item,Value\r\n2024,Revenue,100\r\n", "utf8"),
     });
-    await page.waitForFunction(() => window.ModelForge.getProject().rawRecords?.length === 1);
-    const project = await page.evaluate(() => window.ModelForge.getProject());
-    assert.equal(project.rawRecords[0].label, "Revenue, audited continuation");
-    assert.equal(project.rawRecords[0].value, 100);
+    await page.waitForFunction(() => document.querySelector("#importStatus").textContent.includes("Import failed"));
+    assert.match(await page.locator("#importStatus").innerText(), /Only Screener\.in Data Sheet Excel exports/i);
+    const after = await page.evaluate(() => JSON.stringify(window.ModelForge.getProject()));
+    assert.equal(after, before, "Rejected CSV uploads must leave the existing project unchanged.");
     assert.deepEqual(pageErrors, []);
+  } finally {
+    await page.close();
+  }
+});
+
+test("multiple files are rejected because one Screener.in Data Sheet workbook is required", async () => {
+  const { page, pageErrors } = await openPage();
+  try {
+    const before = await page.evaluate(() => JSON.stringify(window.ModelForge.getProject()));
+    await page.locator(".upload-drop").evaluate(async element => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File(["not a workbook"], "first.xlsx", { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
+      transfer.items.add(new File(["not a workbook"], "second.xlsx", { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
+      element.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer }));
+    });
+    await page.waitForFunction(() => document.querySelector("#importStatus").textContent.includes("Import failed"));
+    assert.match(await page.locator("#importStatus").innerText(), /exactly one Screener\.in Data Sheet workbook/i);
+    const after = await page.evaluate(() => JSON.stringify(window.ModelForge.getProject()));
+    assert.equal(after,before,"Multiple-file rejection must leave the project unchanged.");
+    assert.deepEqual(pageErrors,[]);
   } finally {
     await page.close();
   }

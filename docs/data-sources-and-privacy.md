@@ -2,7 +2,7 @@
 
 ## What ModelForge receives
 
-ModelForge is a static GitHub Pages application. CSV and Excel files are read and parsed in the user's browser. The published application does not send those files to a ModelForge backend. No live filing provider, market-data provider, broker or LLM API is connected.
+ModelForge is a static GitHub Pages application. Screener.in Excel Data Sheet workbooks are read and parsed in the user's browser. CSV files and generic financial-statement workbooks are rejected. The published application does not send accepted files to a ModelForge backend. No live filing provider, market-data provider, broker or LLM API is connected.
 
 The optional backend described in backend/README.md is a design note, not a running service. The browser app does not need an API key.
 
@@ -28,6 +28,8 @@ Aster Industries and the sample peer companies are fictional demonstration data.
 
 ## Import limitations
 
+- Upload accepts only one workbook (.xlsx or .xls) with an expected Screener.in Data Sheet structure; generic CSVs / Excel files and multi-file batches are rejected before the active project is changed.
+- Structural validation is not cryptographic provenance: a deliberately recreated or altered workbook may mimic the format. Verify the source with Screener.in and the original company filings.
 - Undisclosed accounts payable and short-term debt remain blank; the importer does not fill them with zero.
 - A combined Borrowings line does not disclose debt maturity. The application notes the ambiguity and requires the analyst to review the debt classification.
 - Investments are excluded from operating working capital.
@@ -69,4 +71,4 @@ The bundled NSE company directory provides issuer name, symbol and sector metada
 
 ## Company profile matching during uploads
 
-The Pages build downloads the CC0-1.0 `India Stock Symbols & Company Metadata` dataset from Hugging Face (`kjhq/India-Stock-Symbols-and-Metadata`) and bundles its company name, ticker, exchange and sector fields as a same-origin CSV asset. The upload flow extracts the issuer name from Screener.in Data Sheet metadata, generic spreadsheet metadata/title rows, or the file name, then matches the name to this local index before using Wikidata as a fallback. The company name is sent to Wikidata only when the local listed-company index has no match; uploaded workbooks and financial figures are not sent. The index is for Indian listed companies, not private or international entities, and its broad sector label may differ from a company's specific industry. Verify classifications against exchange filings or the latest annual report.
+The Pages build downloads the CC0-1.0 `India Stock Symbols & Company Metadata` dataset from Hugging Face (`kjhq/India-Stock-Symbols-and-Metadata`) and bundles its company name, ticker, exchange and sector fields as a same-origin CSV asset. The upload flow extracts the issuer name only after a workbook passes the Screener.in Data Sheet checks, then matches the name to this local index before using Wikidata as a fallback. Generic workbook metadata, title rows and filenames are not used to identify uploaded sources because generic uploads are rejected. The company name is sent to Wikidata only when the local listed-company index has no match; uploaded workbooks and financial figures are not sent. The index is for Indian listed companies, not private or international entities, and its broad sector label may differ from a company's specific industry. Verify classifications against exchange filings or the latest annual report.
